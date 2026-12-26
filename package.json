@@ -1,11 +1,17 @@
 {
   "name": "fixloop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Set up Fixloop from your terminal: Telegram, GitHub, secrets, a read-only database user and the connection test.",
   "type": "module",
-  "bin": { "fixloop": "dist/index.js" },
-  "files": ["dist"],
-  "engines": { "node": ">=20" },
+  "bin": {
+    "fixloop": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsx src/index.ts",

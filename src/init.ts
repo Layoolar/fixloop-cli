@@ -1,4 +1,4 @@
-import { ApiError, type Repo, type ReposResponse, type SetupStatus, type Task } from "./api.js";
+import { ApiError, type GroupLink, type Integrations, type Repo, type ReposResponse, type SetupStatus, type Task, type TelegramBot } from "./api.js";
 import type { Ctx } from "./context.js";
 import { checkReadOnly, DEFAULT_ROLE, isPrivateHost, maskPassword, newPassword, parseDbUrl, readOnlyRoleSql, readOnlyUrl, roleExists } from "./db.js";
 import { GhError } from "./gh.js";
@@ -46,24 +46,89 @@ export async function checkGh(ctx: Ctx): Promise<string> {
 // ---- 1. Telegram ----
 
 export async function stepTelegram(ctx: Ctx): Promise<void> {
-  const ints = await ctx.api.get<{ telegram: Array<{ botUsername: string; status: string }> }>("/api/integrations");
-  const active = ints.telegram.find((t) => t.status === "active");
-  if (active) {
-    ctx.ui.success(`Telegram: @${active.botUsername} is connected`);
-    return;
+  const ints = await ctx.api.get<Integrations>("/api/integrations");
+  const existing = ints.telegram.find((t) => t.status === "active");
+  let bot: TelegramBot;
+  if (existing) {
+    bot = existing;
+    ctx.ui.success(`Telegram: @${bot.botUsername} is connected${bot.kind === "shared" ? " (Fixloop bot)" : ""}`);
+  } else {
+    const kind = ints.sharedBot
+      ? await ctx.ui.select({
+          message: "Which Telegram bot should your customers talk to?",
+          options: [
+            { value: "shared" as const, label: `The Fixloop bot, @${ints.sharedBot.username} (recommended)`, hint: "nothing to create" },
+            { value: "own" as const, label: "Your own bot", hint: "your name and picture; made in @BotFather" },
+            { value: "skip" as const, label: "Skip for now" },
+          ],
+          initial: "shared" as const,
+        })
+      : ("own" as const);
+    if (kind === "skip") {
+      ctx.ui.warn("Skipped Telegram. Run `fixloop init` again to add it.");
+      return;
+    }
+    const made = kind === "shared" ? await useSharedBot(ctx) : await connectOwnBot(ctx);
+    if (!made) return;
+    bot = made;
   }
-  ctx.ui.note("1. In Telegram, message @BotFather\n2. Send /newbot and follow the steps\n3. Copy the token it gives you", "Connect your support bot");
+  if (bot.startLink) ctx.ui.note(`${bot.startLink}\n\nPut this on your site or app. Anyone who opens it can message your support team.`, "Your customer link");
+
+  const target = await ctx.ui.select({
+    message: "Connect a Telegram group now?",
+    options: [
+      { value: "client" as const, label: "A client's group", hint: "messages there come from that client" },
+      { value: "team" as const, label: "Your own team's group" },
+      { value: "skip" as const, label: existing ? "No" : "Not now" },
+    ],
+    initial: existing ? ("skip" as const) : ("client" as const),
+  });
+  if (target === "skip") return;
+  const clientName =
+    target === "client" ? (await ctx.ui.text({ message: "Client company name", placeholder: "e.g. Acme Gadgets", validate: (v) => (v.trim() ? undefined : "Enter a name") })).trim() : undefined;
+  printGroupLink(ctx, await makeGroupLink(ctx, bot, target === "team" ? { team: true } : { clientName }));
+}
+
+export async function useSharedBot(ctx: Ctx): Promise<TelegramBot> {
+  const r = await ctx.ui.spin(
+    "Switching on the Fixloop bot…",
+    () => ctx.api.post<{ telegram: TelegramBot }>("/api/integrations/telegram/shared", {}),
+    (v) => `Telegram: using the Fixloop bot @${v.telegram.botUsername}`,
+  );
+  return r.telegram;
+}
+
+export async function connectOwnBot(ctx: Ctx): Promise<TelegramBot | null> {
+  ctx.ui.note("1. In Telegram, message @BotFather\n2. Send /newbot and follow the steps\n3. Send /setprivacy, pick the bot, choose Disable (so it sees group messages)\n4. Copy the token from step 2", "Create your bot");
   const token = (await ctx.ui.secret({ message: "Paste the bot token (leave empty to skip)" })).trim();
   if (!token) {
     ctx.ui.warn("Skipped Telegram. Run `fixloop init` again to add it.");
-    return;
+    return null;
   }
   const r = await ctx.ui.spin(
     "Connecting the bot…",
-    () => ctx.api.post<{ telegram: { botUsername: string } }>("/api/integrations/telegram", { botToken: token }),
+    () => ctx.api.post<{ telegram: TelegramBot }>("/api/integrations/telegram", { botToken: token }),
     (v) => `Telegram: @${v.telegram.botUsername} connected`,
   );
-  ctx.ui.info(`To use @${r.telegram.botUsername} in a client's group: add it to the group and make it an admin, so it can read messages.`);
+  return r.telegram;
+}
+
+/** A one-time link that adds the bot to a group and ties the group to a client (made if new) or the team. */
+export async function makeGroupLink(ctx: Ctx, bot: Pick<TelegramBot, "id">, target: { clientName?: string; team?: boolean }): Promise<GroupLink> {
+  let clientId: string | undefined;
+  if (target.clientName) {
+    const { clients } = await ctx.api.get<{ clients: Array<{ id: string; name: string }> }>("/api/directory/clients");
+    const found = clients.find((c) => c.name.toLowerCase() === target.clientName!.toLowerCase());
+    clientId = found?.id ?? (await ctx.api.post<{ client: { id: string } }>("/api/directory/clients", { name: target.clientName })).client.id;
+  }
+  return ctx.api.post<GroupLink>(`/api/integrations/telegram/${bot.id}/group-links`, target.team ? { audience: "internal" } : clientId ? { clientId } : {});
+}
+
+export function printGroupLink(ctx: Ctx, link: GroupLink): void {
+  ctx.ui.note(
+    `Open this link and pick the group:\n${link.url}\n\nBot already in the group? Post this there instead:\n${link.command}\n\nWorks once, for 24 hours.`,
+    "Connect the group",
+  );
 }
 
 // ---- 2. GitHub App ----
@@ -93,7 +158,7 @@ export async function stepGitHubApp(ctx: Ctx): Promise<ReposResponse> {
 
 // ---- 3. Repositories ----
 
-const HOME_HINT = /(api|backend|server|core|service)/i;
+export const HOME_HINT = /(api|backend|server|core|service)/i;
 
 export async function stepRepos(ctx: Ctx, repos: Repo[]): Promise<{ selected: Repo[]; home: Repo }> {
   const ids =
@@ -104,11 +169,7 @@ export async function stepRepos(ctx: Ctx, repos: Repo[]): Promise<{ selected: Re
           options: repos.map((r) => ({ value: r.id, label: r.fullName })),
           initial: repos.filter((r) => r.enabled).map((r) => r.id),
         });
-  for (const r of repos) {
-    const want = ids.includes(r.id);
-    if (want !== r.enabled) await ctx.api.patch(`/api/github/repositories/${r.id}`, { enabled: want });
-  }
-  let selected = repos.filter((r) => ids.includes(r.id)).map((r) => ({ ...r, enabled: true }));
+  const selected = repos.filter((r) => ids.includes(r.id)).map((r) => ({ ...r, enabled: true }));
 
   const guess = selected.find((r) => r.isInvestigationHome) ?? selected.find((r) => HOME_HINT.test(r.fullName)) ?? selected[0]!;
   const homeId =
@@ -119,11 +180,7 @@ export async function stepRepos(ctx: Ctx, repos: Repo[]): Promise<{ selected: Re
           options: selected.map((r) => ({ value: r.id, label: r.fullName })),
           initial: guess.id,
         });
-  if (!selected.find((r) => r.id === homeId)!.isInvestigationHome) {
-    await ctx.api.patch(`/api/github/repositories/${homeId}`, { isInvestigationHome: true });
-  }
-  selected = selected.map((r) => ({ ...r, isInvestigationHome: r.id === homeId }));
-
+  const descriptions = new Map<string, string>();
   for (const r of selected.filter((x) => !x.description)) {
     const suggestion = await ctx.gh
       .repo(r.fullName)
@@ -132,33 +189,41 @@ export async function stepRepos(ctx: Ctx, repos: Repo[]): Promise<{ selected: Re
     const d = (
       await ctx.ui.text({ message: `One line about ${r.fullName} (helps route issues)`, initial: suggestion, placeholder: "e.g. Payments API (Node, Postgres)" })
     ).trim();
-    if (d) {
+    if (d) descriptions.set(r.id, d);
+  }
+  return applyRepos(ctx, repos, { ids, homeId, descriptions });
+}
+
+/** Turns repositories on or off, sets the investigation home and descriptions. No questions asked. */
+export async function applyRepos(ctx: Ctx, repos: Repo[], want: { ids: string[]; homeId: string; descriptions?: Map<string, string> }): Promise<{ selected: Repo[]; home: Repo }> {
+  if (!want.ids.includes(want.homeId)) throw new UserError("The investigation home must be one of the chosen repositories.");
+  for (const r of repos) {
+    const on = want.ids.includes(r.id);
+    if (on !== r.enabled) await ctx.api.patch(`/api/github/repositories/${r.id}`, { enabled: on });
+  }
+  const before = repos.find((r) => r.id === want.homeId)!;
+  if (!before.isInvestigationHome) await ctx.api.patch(`/api/github/repositories/${want.homeId}`, { isInvestigationHome: true });
+  const selected = repos.filter((r) => want.ids.includes(r.id)).map((r) => ({ ...r, enabled: true, isInvestigationHome: r.id === want.homeId }));
+  for (const r of selected) {
+    const d = want.descriptions?.get(r.id)?.trim();
+    if (d && d !== r.description) {
       await ctx.api.patch(`/api/github/repositories/${r.id}`, { description: d.slice(0, 300) });
       r.description = d;
     }
   }
-  ctx.ui.success(`Repositories: ${selected.map((r) => r.fullName).join(", ")} (investigations in ${selected.find((r) => r.id === homeId)!.fullName})`);
-  return { selected, home: selected.find((r) => r.id === homeId)! };
+  const home = selected.find((r) => r.id === want.homeId)!;
+  ctx.ui.success(`Repositories: ${selected.map((r) => r.fullName).join(", ")} (investigations in ${home.fullName})`);
+  return { selected, home };
 }
 
 // ---- 4. Workflow file ----
 
 /** Returns repo id -> pull request URL for repos whose workflow file still needs merging. */
 export async function stepWorkflow(ctx: Ctx, selected: Repo[], data: ReposResponse): Promise<Map<string, string>> {
-  const missing: Repo[] = [];
-  for (const r of selected) {
-    let present: boolean;
-    try {
-      present = (await ctx.api.post<{ repository: Repo }>(`/api/github/repositories/${r.id}/check`)).repository.workflowStatus === "present";
-    } catch {
-      present = await ctx.gh.fileExists(r.fullName, data.workflowFile, r.defaultBranch);
-    }
-    if (!present) missing.push(r);
-  }
-  const pending = new Map<string, string>();
+  const missing = await missingWorkflow(ctx, selected, data);
   if (missing.length === 0) {
     ctx.ui.success("Workflow file: present in every repository");
-    return pending;
+    return new Map();
   }
   const mode = await ctx.ui.select({
     message: `Add ${data.workflowFile} to ${missing.map((r) => r.fullName).join(", ")}?`,
@@ -171,9 +236,28 @@ export async function stepWorkflow(ctx: Ctx, selected: Repo[], data: ReposRespon
   });
   if (mode === "skip") {
     ctx.ui.note(data.workflowTemplate, `Add this as ${data.workflowFile} on the default branch`);
-    for (const r of missing) pending.set(r.id, `${r.fullName}: add ${data.workflowFile}`);
-    return pending;
+    return new Map(missing.map((r) => [r.id, `${r.fullName}: add ${data.workflowFile}`]));
   }
+  return addWorkflow(ctx, missing, data, mode);
+}
+
+export async function missingWorkflow(ctx: Ctx, selected: Repo[], data: ReposResponse): Promise<Repo[]> {
+  const missing: Repo[] = [];
+  for (const r of selected) {
+    let present: boolean;
+    try {
+      present = (await ctx.api.post<{ repository: Repo }>(`/api/github/repositories/${r.id}/check`)).repository.workflowStatus === "present";
+    } catch {
+      present = await ctx.gh.fileExists(r.fullName, data.workflowFile, r.defaultBranch);
+    }
+    if (!present) missing.push(r);
+  }
+  return missing;
+}
+
+/** Adds the workflow file (PR or direct commit). Returns repo id -> what's left to do (PR URL). */
+export async function addWorkflow(ctx: Ctx, missing: Repo[], data: ReposResponse, mode: "pr" | "direct"): Promise<Map<string, string>> {
+  const pending = new Map<string, string>();
   for (const r of missing) {
     try {
       const { prUrl } = await ctx.ui.spin(
@@ -187,7 +271,7 @@ export async function stepWorkflow(ctx: Ctx, selected: Repo[], data: ReposRespon
             mode,
             prTitle: "Add Fixloop workflow",
             prBody:
-              "Adds the workflow Fixloop starts for investigations and fixes. It runs in this repository's GitHub Actions with your own secrets; Fixloop never receives them.\n\nOpened by `fixloop init`.",
+              "Adds the workflow Fixloop starts for investigations and fixes. It runs in this repository's GitHub Actions with your own secrets; Fixloop never receives them.\n\nOpened by the Fixloop setup CLI.",
           }),
         (v) => (v.prUrl ? `${r.fullName}: pull request opened` : `${r.fullName}: workflow file added`),
       );

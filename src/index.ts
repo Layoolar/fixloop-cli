@@ -3,35 +3,58 @@ import { hostname } from "node:os";
 import { ApiError, FixloopApi, type ReposResponse } from "./api.js";
 import { clearConfig, loadConfig, saveConfig, type CliConfig } from "./config.js";
 import { realCtx, type Ctx } from "./context.js";
-import { friendly, printStatus, runConnectionTest, runInit, UserError } from "./init.js";
+import { cmdClaude, cmdDatabase, cmdGitHub, cmdGroupLink, cmdRepos, cmdStatus, cmdTelegram, cmdWorkflow, type Flags } from "./commands.js";
+import { friendly, runConnectionTest, runInit, UserError } from "./init.js";
 import { login, tokenWorks } from "./login.js";
 import { CancelledError, terminalUi } from "./ui.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const HELP = `fixloop ${VERSION}: set up Fixloop from your terminal
 
 Usage:
-  fixloop init     Walk through setup (skips what's already done)
-  fixloop status   Show what's set up and what's left
-  fixloop test     Run the connection test again
-  fixloop login    Sign in (opens your browser)
-  fixloop logout   Sign out on this computer
+  fixloop init        Walk through every step (skips what's already done)
+  fixloop status      Show what's set up and what's left      [--json]
+  fixloop test        Run the connection test
+  fixloop login       Sign in (opens your browser)
+  fixloop logout      Sign out on this computer
+
+One step at a time:
+  fixloop telegram    Connect Telegram                         [--shared | --own]
+  fixloop group-link  Link to add the bot to a group           --client "Name" | --team
+  fixloop github      Install the GitHub App (opens your browser)
+  fixloop repos       List or choose repositories              [--enable a/x,a/y] [--home a/x]
+                                                                [--describe "a/x=One line"] [--json]
+  fixloop workflow    Add the workflow file and repo setting   [--direct]  (default: pull request)
+  fixloop claude      Save the Claude credential as a GitHub secret (asks for it)
+  fixloop database    Set up the read-only database user and secret (asks for it)
 
 Options:
-  --api <url>      Fixloop API address (or set FIXLOOP_API_URL)
+  --api <url>         Fixloop API address (or set FIXLOOP_API_URL)
 
 Needs the GitHub CLI (https://cli.github.com), signed in with \`gh auth login\`.
 Secrets go from this computer straight to GitHub; Fixloop never receives them.`;
 
-export function parseArgs(argv: string[]): { command: string; api?: string } {
-  const args = [...argv];
-  let api: string | undefined;
-  const i = args.indexOf("--api");
-  if (i >= 0) {
-    api = args[i + 1];
-    args.splice(i, 2);
+const BOOL_FLAGS = new Set(["json", "shared", "own", "team", "direct"]);
+const COMMANDS = ["init", "status", "test", "login", "logout", "telegram", "group-link", "github", "repos", "workflow", "claude", "database"];
+
+/** "--name value" (repeatable) and boolean "--name". The first bare word is the command. */
+export function parseArgs(argv: string[]): { command: string; api?: string; flags: Flags } {
+  const flags: Flags = {};
+  const words: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (!a.startsWith("--") || a === "--help" || a === "--version") {
+      words.push(a);
+      continue;
+    }
+    const [name, inline] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
+    const value = inline ?? (BOOL_FLAGS.has(name) ? "" : argv[++i]);
+    if (value === undefined) throw new UserError(`--${name} needs a value`);
+    (flags[name] ??= []).push(value);
   }
-  return { command: args[0] ?? "init", api };
+  const api = flags.api?.[0];
+  delete flags.api;
+  return { command: words[0] ?? "init", api, flags };
 }
 
 async function ensureSignedIn(ctx: Ctx, cfg: CliConfig): Promise<Ctx> {
@@ -42,7 +65,15 @@ async function ensureSignedIn(ctx: Ctx, cfg: CliConfig): Promise<Ctx> {
 }
 
 async function main(): Promise<number> {
-  const { command, api: apiFlag } = parseArgs(process.argv.slice(2));
+  let parsed;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error((err as Error).message);
+    return 1;
+  }
+  const { command, api: apiFlag, flags } = parsed;
+  const json = "json" in flags;
   if (command === "help" || command === "--help" || command === "-h") {
     console.log(HELP);
     return 0;
@@ -51,7 +82,7 @@ async function main(): Promise<number> {
     console.log(VERSION);
     return 0;
   }
-  if (!["init", "status", "test", "login", "logout"].includes(command)) {
+  if (!COMMANDS.includes(command)) {
     console.error(`Unknown command: ${command}\n\n${HELP}`);
     return 1;
   }
@@ -59,9 +90,13 @@ async function main(): Promise<number> {
   const ui = terminalUi;
   const cfg = loadConfig();
   if (apiFlag) cfg.apiUrl = apiFlag;
-  ui.intro(`Fixloop ${command}`);
+  if (!json) ui.intro(`Fixloop ${command}`);
+  const done = (message: string) => {
+    if (!json) ui.outro(message);
+  };
   try {
     if (!cfg.apiUrl) {
+      if (json || !process.stdin.isTTY) throw new UserError("Set the Fixloop API address: add --api <url> or set FIXLOOP_API_URL.");
       cfg.apiUrl = (await ui.text({ message: "Fixloop API address", placeholder: "https://…", validate: (v) => (/^https?:\/\/\S+$/.test(v.trim()) ? undefined : "Enter a URL") })).trim();
     }
     saveConfig(cfg);
@@ -74,14 +109,30 @@ async function main(): Promise<number> {
       ui.outro("Signed out on this computer.");
       return 0;
     }
+    if (json && !(await tokenWorks(ctx.api))) throw new UserError("Not signed in. Run `fixloop login` first.");
     ctx = await ensureSignedIn(ctx, cfg);
     if (command === "login") {
-      ui.outro("Signed in.");
+      done("Signed in.");
       return 0;
     }
     if (command === "status") {
-      const complete = await printStatus(ctx);
-      ui.outro(complete ? "Setup is complete." : "Run `fixloop init` to finish setup.");
+      const complete = await cmdStatus(ctx, flags, (t) => console.log(t));
+      done(complete ? "Setup is complete." : "Run `fixloop init` to finish setup.");
+      return 0;
+    }
+    const steps: Record<string, () => Promise<void>> = {
+      telegram: () => cmdTelegram(ctx, flags),
+      "group-link": () => cmdGroupLink(ctx, flags),
+      github: () => cmdGitHub(ctx),
+      repos: () => cmdRepos(ctx, flags, (t) => console.log(t)),
+      workflow: () => cmdWorkflow(ctx, flags),
+      claude: () => cmdClaude(ctx),
+      database: () => cmdDatabase(ctx),
+    };
+    const step = steps[command];
+    if (step) {
+      await step();
+      done("Done. Run `fixloop status` to see what's left.");
       return 0;
     }
     if (command === "test") {
@@ -89,11 +140,11 @@ async function main(): Promise<number> {
       const home = repositories.find((r) => r.isInvestigationHome && r.enabled);
       if (!home) throw new UserError("No investigation-home repository yet. Run `fixloop init` first.");
       const ok = await runConnectionTest(ctx, home);
-      ui.outro(ok ? "Everything works." : "Fix the items above, then run `fixloop test` again.");
+      done(ok ? "Everything works." : "Fix the items above, then run `fixloop test` again.");
       return ok ? 0 : 1;
     }
     await runInit(ctx);
-    ui.outro("Done. New Telegram messages now show up in your Fixloop inbox.");
+    done("Done. New Telegram messages now show up in your Fixloop inbox.");
     return 0;
   } catch (err) {
     if (err instanceof CancelledError) {
@@ -103,6 +154,10 @@ async function main(): Promise<number> {
     if (err instanceof ApiError && err.status === 401) {
       saveConfig({ apiUrl: cfg.apiUrl });
       ui.error("Your sign-in expired. Run the command again to sign in.");
+      return 1;
+    }
+    if (json) {
+      console.error(friendly(err));
       return 1;
     }
     ui.error(friendly(err));

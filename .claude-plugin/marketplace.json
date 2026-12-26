@@ -1,0 +1,16 @@
+{
+  "name": "fixloop",
+  "owner": {
+    "name": "Fixloop"
+  },
+  "plugins": [
+    {
+      "name": "fixloop",
+      "source": "./plugins/fixloop",
+      "description": "Set up Fixloop, the AI support agent, with Claude Code."
+    }
+  ],
+  "metadata": {
+    "description": "Claude Code tools for Fixloop, the AI support agent."
+  }
+}

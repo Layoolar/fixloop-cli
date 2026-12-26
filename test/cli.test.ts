@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Repo, ReposResponse } from "../src/api.js";
 import { checkReadOnly, isPrivateHost, maskPassword, parseDbUrl, readOnlyRoleSql, readOnlyUrl } from "../src/db.js";
 import { SETUP_BRANCH } from "../src/gh.js";
-import { runInit, stepDatabase } from "../src/init.js";
+import { runInit, stepDatabase, stepTelegram } from "../src/init.js";
+import { cmdGroupLink, cmdRepos, cmdStatus } from "../src/commands.js";
 import { login } from "../src/login.js";
 import { parseArgs } from "../src/index.js";
 import { FakeApi, FakeGh, fakePg, makeCtx, ScriptedUi } from "./fakes.js";
@@ -69,9 +70,14 @@ describe("login", () => {
 });
 
 describe("args", () => {
-  it("defaults to init and reads --api", () => {
-    expect(parseArgs([])).toEqual({ command: "init", api: undefined });
-    expect(parseArgs(["status", "--api", "http://localhost:4000"])).toEqual({ command: "status", api: "http://localhost:4000" });
+  it("defaults to init and reads --api and other flags", () => {
+    expect(parseArgs([])).toEqual({ command: "init", api: undefined, flags: {} });
+    expect(parseArgs(["status", "--api", "http://localhost:4000", "--json"])).toEqual({ command: "status", api: "http://localhost:4000", flags: { json: [""] } });
+    expect(parseArgs(["repos", "--enable", "a/x,a/y", "--describe", "a/x=Payments API", "--describe=a/y=Shop"]).flags).toEqual({
+      enable: ["a/x,a/y"],
+      describe: ["a/x=Payments API", "a/y=Shop"],
+    });
+    expect(() => parseArgs(["group-link", "--client"])).toThrow(/needs a value/);
   });
 });
 
@@ -123,6 +129,7 @@ describe("fixloop init", () => {
 
     const ui = new ScriptedUi([
       BOT, // bot token
+      "skip", // connect a group now?
       ["r1", "r2"], // repos
       "r1", // investigation home
       "Payments API (Node, Postgres)", // description for acme/api
@@ -186,5 +193,79 @@ describe("fixloop init", () => {
     await stepDatabase(makeCtx({ api: new FakeApi(), gh, ui, pg: () => fakePg(READ_ONLY_ROWS, log) }), repo({ id: "r1", fullName: "acme/api" }));
     expect(log.some((s) => /CREATE|ALTER|GRANT/.test(s))).toBe(false);
     expect(gh.calls.some((c) => c.args[0] === "secret")).toBe(false);
+  });
+});
+
+describe("shared bot and step commands", () => {
+  const SHARED_BOT = { id: "t1", kind: "shared", botUsername: "fixloop_bot", status: "active", startLink: "https://t.me/fixloop_bot?start=cAbc" };
+
+  it("init offers the Fixloop bot first, shows the customer link and makes a group link for a new client", async () => {
+    const api = new FakeApi()
+      .on("GET /api/integrations", () => ({ body: { telegram: [], github: [], sharedBot: { username: "fixloop_bot" } } }))
+      .on("POST /api/integrations/telegram/shared", () => ({ status: 201, body: { telegram: SHARED_BOT } }))
+      .on("GET /api/directory/clients", () => ({ body: { clients: [{ id: "c0", name: "Bolt Market" }] } }))
+      .on("POST /api/directory/clients", () => ({ status: 201, body: { client: { id: "c1" } } }))
+      .on("POST /api/integrations/telegram/t1/group-links", () => ({ status: 201, body: { url: "https://t.me/fixloop_bot?startgroup=gX", command: "/link gX", expiresAt: "2026-12-28" } }));
+    const ui = new ScriptedUi(["shared", "client", "Acme Gadgets"]);
+    await stepTelegram(makeCtx({ api, gh: new FakeGh(), ui }));
+    expect(ui.asked[0]).toMatch(/Which Telegram bot/);
+    const out = ui.printed.join("\n");
+    expect(out).toContain("https://t.me/fixloop_bot?start=cAbc");
+    expect(out).toContain("https://t.me/fixloop_bot?startgroup=gX");
+    expect(out).toContain("/link gX");
+    expect(api.calls.find((c) => c.path === "/api/directory/clients" && c.method === "POST")?.body).toEqual({ name: "Acme Gadgets" });
+    expect(api.calls.find((c) => c.path.endsWith("/group-links"))?.body).toEqual({ clientId: "c1" });
+  });
+
+  it("group-link reuses an existing client and can make a team link; it needs --client or --team", async () => {
+    const api = new FakeApi()
+      .on("GET /api/integrations", () => ({ body: { telegram: [SHARED_BOT], github: [], sharedBot: null } }))
+      .on("GET /api/directory/clients", () => ({ body: { clients: [{ id: "c0", name: "Bolt Market" }] } }))
+      .on("POST /api/integrations/telegram/t1/group-links", () => ({ status: 201, body: { url: "u", command: "/link gY", expiresAt: "x" } }));
+    const ctx = makeCtx({ api, gh: new FakeGh(), ui: new ScriptedUi([]) });
+    await cmdGroupLink(ctx, { client: ["bolt market"] });
+    await cmdGroupLink(ctx, { team: [""] });
+    const bodies = api.calls.filter((c) => c.path.endsWith("/group-links")).map((c) => c.body);
+    expect(bodies).toEqual([{ clientId: "c0" }, { audience: "internal" }]);
+    expect(api.calls.some((c) => c.method === "POST" && c.path === "/api/directory/clients")).toBe(false);
+    await expect(cmdGroupLink(ctx, {})).rejects.toThrow(/--client/);
+  });
+
+  it("repos sets what's on, the home and descriptions from flags without asking", async () => {
+    const repos: ReposResponse = {
+      repositories: [repo({ id: "r1", fullName: "acme/api", enabled: false }), repo({ id: "r2", fullName: "acme/web" }), repo({ id: "r3", fullName: "acme/old" })],
+      workflowFile: ".github/workflows/fixloop.yml",
+      workflowTemplate: "",
+    };
+    const api = new FakeApi().on("GET /api/github/repositories", () => ({ body: repos }));
+    for (const id of ["r1", "r2", "r3"]) api.on(`PATCH /api/github/repositories/${id}`, () => ({ body: {} }));
+    const ui = new ScriptedUi([]);
+    await cmdRepos(makeCtx({ api, gh: new FakeGh(), ui }), { enable: ["api,acme/web"], home: ["acme/api"], describe: ["web=Shop front end"] }, () => undefined);
+    const patches = api.calls.filter((c) => c.method === "PATCH").map((c) => [c.path.split("/").pop(), c.body]);
+    expect(patches).toEqual([
+      ["r1", { enabled: true }],
+      ["r3", { enabled: false }],
+      ["r1", { isInvestigationHome: true }],
+      ["r2", { description: "Shop front end" }],
+    ]);
+    expect(ui.asked).toEqual([]);
+    await expect(cmdRepos(makeCtx({ api, gh: new FakeGh(), ui }), { enable: ["nope"] }, () => undefined)).rejects.toThrow(/No connected repository called "nope"/);
+  });
+
+  it("status --json prints one JSON object with no secrets", async () => {
+    const api = new FakeApi()
+      .on("GET /api/workspace/setup", () => ({ body: { complete: false, steps: [{ key: "telegram", state: "done", detail: "ok" }] } }))
+      .on("GET /api/integrations", () => ({ body: { telegram: [SHARED_BOT], github: [], sharedBot: { username: "fixloop_bot" } } }))
+      .on("GET /api/github/repositories", () => ({ body: { repositories: [repo({ id: "r1", fullName: "acme/api", isInvestigationHome: true })], workflowFile: "f", workflowTemplate: "t" } }));
+    const printed: string[] = [];
+    const ui = new ScriptedUi([]);
+    await cmdStatus(makeCtx({ api, gh: new FakeGh(), ui }), { json: [""] }, (t) => printed.push(t));
+    expect(printed).toHaveLength(1);
+    expect(JSON.parse(printed[0]!)).toMatchObject({
+      complete: false,
+      telegram: [{ kind: "shared", bot: "fixloop_bot", customerLink: "https://t.me/fixloop_bot?start=cAbc" }],
+      repositories: [{ name: "acme/api", enabled: true, investigationHome: true }],
+    });
+    expect(ui.printed).toEqual([]);
   });
 });

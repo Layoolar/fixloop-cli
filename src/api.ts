@@ -90,6 +90,26 @@ export interface Task {
   failureHelp: { title: string; fix: string; copy?: string } | null;
 }
 
+export interface TelegramBot {
+  id: string;
+  kind: "own" | "shared";
+  botUsername: string;
+  status: string;
+  startLink: string | null;
+}
+
+export interface Integrations {
+  telegram: TelegramBot[];
+  github: Array<{ accountLogin: string; status: string }>;
+  sharedBot: { username: string } | null;
+}
+
+export interface GroupLink {
+  url: string;
+  command: string;
+  expiresAt: string;
+}
+
 export interface SetupStatus {
   steps: Array<{ key: string; state: "done" | "todo" | "action_needed"; detail: string; fix?: string }>;
   complete: boolean;
