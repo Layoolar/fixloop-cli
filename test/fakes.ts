@@ -74,7 +74,7 @@ export class FakeGh {
   }
   run = async (args: string[], input?: string): Promise<GhResult> => {
     this.calls.push({ args, input });
-    if (args[0] === "secret") return { code: 0, stdout: "", stderr: "" };
+    if (args[0] === "secret" || args[0] === "variable") return { code: 0, stdout: "", stderr: "" };
     if (args[0] === "api") {
       const key = `${args[2]} ${args[3]}`;
       const fn = this.api.get(key) ?? [...this.api.entries()].find(([k]) => k.endsWith("*") && key.startsWith(k.slice(0, -1)))?.[1];

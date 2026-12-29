@@ -375,11 +375,11 @@ async function setSecretEverywhere(ctx: Ctx, name: string, value: string, repos:
 
 // ---- 7. Read-only database ----
 
-export async function stepDatabase(ctx: Ctx, home: Repo): Promise<void> {
+export async function stepDatabase(ctx: Ctx, home: Repo, secret = DB_SECRET): Promise<boolean> {
   const names = await ctx.gh.secretNames(home.fullName);
-  if (names.has(DB_SECRET) && (await ctx.ui.confirm({ message: `${home.fullName} already has a ${DB_SECRET} secret. Keep it?`, initial: true }))) {
+  if (names.has(secret) && (await ctx.ui.confirm({ message: `${home.fullName} already has a ${secret} secret. Keep it?`, initial: true }))) {
     ctx.ui.success("Database: keeping the existing secret");
-    return;
+    return true;
   }
   const choice = await ctx.ui.select({
     message: "Investigations read your database with a read-only user. Set one up?",
@@ -392,7 +392,7 @@ export async function stepDatabase(ctx: Ctx, home: Repo): Promise<void> {
   });
   if (choice === "skip") {
     ctx.ui.warn("Skipped the database. Investigations will only read code.");
-    return;
+    return false;
   }
   const validUrl = (v: string) => {
     try {
@@ -415,7 +415,7 @@ export async function stepDatabase(ctx: Ctx, home: Repo): Promise<void> {
       ctx.ui.note(maskPassword(sql, password), exists ? `This resets the password of ${DEFAULT_ROLE}` : `This creates the user ${DEFAULT_ROLE}`);
       if (!(await ctx.ui.confirm({ message: "Run this SQL?", initial: true }))) {
         ctx.ui.warn("Nothing changed in your database.");
-        return;
+        return false;
       }
       await ctx.ui.spin(
         "Creating the read-only user…",
@@ -439,13 +439,14 @@ export async function stepDatabase(ctx: Ctx, home: Repo): Promise<void> {
   );
   if (!check.ok) {
     for (const p of check.problems) ctx.ui.warn(p);
-    if (!(await ctx.ui.confirm({ message: "Use this connection anyway?", initial: false }))) return;
+    if (!(await ctx.ui.confirm({ message: "Use this connection anyway?", initial: false }))) return false;
   }
   const { host } = parseDbUrl(url);
   if (isPrivateHost(host)) {
     ctx.ui.warn(`${host} is a private address. GitHub's runners can't reach it; use a publicly reachable database (with SSL) or a self-hosted runner.`);
   }
-  await ctx.ui.spin(`Saving ${DB_SECRET} in ${home.fullName}…`, () => ctx.gh.setSecret(DB_SECRET, url, { repo: home.fullName }), () => `${home.fullName}: ${DB_SECRET} saved`);
+  await ctx.ui.spin(`Saving ${secret} in ${home.fullName}…`, () => ctx.gh.setSecret(secret, url, { repo: home.fullName }), () => `${home.fullName}: ${secret} saved`);
+  return true;
 }
 
 // ---- 8. Connection test ----

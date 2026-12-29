@@ -153,6 +153,12 @@ export class GitHub {
     return names;
   }
 
+  /** A repository variable (not secret), e.g. a GitHub App's client id. */
+  async setVariable(name: string, value: string, repo: string): Promise<void> {
+    const r = await this.run(["variable", "set", name, "--repo", repo, "--body", value]);
+    if (r.code !== 0) throw new GhError(r.stderr.trim() || `Could not set ${name}`, null);
+  }
+
   async setSecret(name: string, value: string, target: SecretTarget): Promise<void> {
     const args =
       "repo" in target
