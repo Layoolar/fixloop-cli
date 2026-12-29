@@ -317,12 +317,12 @@ export async function stepClaude(ctx: Ctx, selected: Repo[]): Promise<void> {
   const kind = await ctx.ui.select({
     message: "How should the agent use Claude? (it runs in your GitHub Actions, on your account)",
     options: [
-      { value: "run" as const, label: "Claude subscription: create a token now", hint: "runs `claude setup-token`" },
-      { value: "paste" as const, label: "Claude subscription: paste a token I already have" },
-      { value: "key" as const, label: "Anthropic API key" },
+      { value: "key" as const, label: "Anthropic API key", hint: "recommended: you own the spend" },
+      { value: "run" as const, label: "Claude subscription: create a token now", hint: "needs Anthropic's approval for a paid product; runs `claude setup-token`" },
+      { value: "paste" as const, label: "Claude subscription: paste a token I already have", hint: "needs Anthropic's approval for a paid product" },
       { value: "skip" as const, label: "Skip for now" },
     ],
-    initial: "run" as const,
+    initial: "key" as const,
   });
   if (kind === "skip") {
     ctx.ui.warn("Skipped. Jobs fail until a CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret is set.");
