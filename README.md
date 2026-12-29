@@ -40,6 +40,11 @@ and pick the one that owns the database. You still type every secret yourself, i
 `FIXLOOP_RUNS_ON` repository variable). `fixloop runner --github` goes back to GitHub's `ubuntu-latest`.
 The Action caches its Claude Code runtime between runs on its own.
 
+## Log search
+
+`fixloop logs --source sentry` (or `datadog`, `cloudwatch`, `loki`) saves read-only log keys as secrets in the
+investigation-home repo and shows the `.fixloop.yml` lines to add. Investigations can then search those logs.
+
 ## Products made of several repos (systems)
 
 | Command | What it does |

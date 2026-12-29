@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cmdHubApp, cmdHubToken, cmdSystem, cmdSystemDatabase, cmdSystemMap, scanServiceMap, workspaceFolders } from "../src/system.js";
+import { cmdLogs } from "../src/logs.js";
 import { cmdRunner } from "../src/runner.js";
 import { FakeApi, FakeGh, makeCtx, ScriptedUi } from "./fakes.js";
 
@@ -165,5 +166,23 @@ describe("fixloop runner", () => {
     expect(gh.calls.filter((c) => c.args[0] === "variable").map((c) => c.args.at(-1))).toEqual(['"ubuntu-latest"']);
     await expect(cmdRunner(makeCtx({ api, gh, ui: new ScriptedUi([]) }), {})).rejects.toThrow(/--labels/);
     await expect(cmdRunner(makeCtx({ api, gh, ui: new ScriptedUi([]) }), { labels: ["bad label!"] })).rejects.toThrow(/labels/);
+  });
+});
+
+describe("fixloop logs", () => {
+  it("saves the source's keys in the investigation-home repo, value on stdin", async () => {
+    const api = new FakeApi().on("GET /api/github/repositories", () => ({ body: REPOS }));
+    const gh = ghUser(new FakeGh());
+    const ui = new ScriptedUi(["datadog", "a".repeat(32), "b".repeat(40)]);
+    await cmdLogs(makeCtx({ api, gh, ui }), {});
+    const secrets = gh.calls.filter((c) => c.args[0] === "secret");
+    expect(secrets.map((c) => [c.args[2], c.args.includes("acme/backend"), c.input])).toEqual([
+      ["DATADOG_API_KEY", true, "a".repeat(32)],
+      ["DATADOG_APP_KEY", true, "b".repeat(40)],
+    ]);
+    expect(secrets.every((c) => !c.args.some((a) => a.includes("aaaa")))).toBe(true);
+    expect(ui.printed.join("\n")).toContain("datadog: { site: datadoghq.com");
+    await expect(cmdLogs(makeCtx({ api, gh, ui: new ScriptedUi([]) }), { source: ["splunk"] })).rejects.toThrow(/--source/);
+    await expect(cmdLogs(makeCtx({ api, gh, ui: new ScriptedUi(["nope"]) }), { source: ["sentry"] })).rejects.toThrow(/validation failed/);
   });
 });
