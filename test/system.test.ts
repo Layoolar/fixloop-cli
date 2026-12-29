@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cmdHubApp, cmdHubToken, cmdSystem, cmdSystemDatabase, cmdSystemMap, scanServiceMap, workspaceFolders } from "../src/system.js";
+import { cmdRunner } from "../src/runner.js";
 import { FakeApi, FakeGh, makeCtx, ScriptedUi } from "./fakes.js";
 
 let dir: string;
@@ -146,5 +147,23 @@ describe("system commands", () => {
     expect(gh.calls).toContainEqual({ args: ["secret", "set", "FIXLOOP_DB_RISK", "--repo", "acme/backend"], input: url });
     expect(api.calls.at(-1)).toMatchObject({ body: { databases: [{ name: "risk", description: "risk scores" }] } });
     await expect(cmdSystemDatabase(makeCtx({ api, gh, ui: new ScriptedUi([]) }), { name: ["bad-name"] })).rejects.toThrow(/lowercase/);
+  });
+});
+
+describe("fixloop runner", () => {
+  it("sets FIXLOOP_RUNS_ON on enabled repos, or back to GitHub's runners", async () => {
+    const two = { ...REPOS, repositories: [...REPOS.repositories, { ...REPOS.repositories[0]!, id: "r2", fullName: "acme/web", isInvestigationHome: false }] };
+    const api = new FakeApi().on("GET /api/github/repositories", () => ({ body: two }));
+    const gh = ghUser(new FakeGh());
+    await cmdRunner(makeCtx({ api, gh, ui: new ScriptedUi([]) }), { labels: ["self-hosted, linux"] });
+    expect(gh.calls.filter((c) => c.args[0] === "variable").map((c) => c.args)).toEqual([
+      ["variable", "set", "FIXLOOP_RUNS_ON", "--repo", "acme/backend", "--body", '["self-hosted","linux"]'],
+      ["variable", "set", "FIXLOOP_RUNS_ON", "--repo", "acme/web", "--body", '["self-hosted","linux"]'],
+    ]);
+    gh.calls.length = 0;
+    await cmdRunner(makeCtx({ api, gh, ui: new ScriptedUi([]) }), { github: [], repo: ["acme/web"] });
+    expect(gh.calls.filter((c) => c.args[0] === "variable").map((c) => c.args.at(-1))).toEqual(['"ubuntu-latest"']);
+    await expect(cmdRunner(makeCtx({ api, gh, ui: new ScriptedUi([]) }), {})).rejects.toThrow(/--labels/);
+    await expect(cmdRunner(makeCtx({ api, gh, ui: new ScriptedUi([]) }), { labels: ["bad label!"] })).rejects.toThrow(/labels/);
   });
 });

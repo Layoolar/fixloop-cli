@@ -4,6 +4,7 @@ import { ApiError, FixloopApi, type ReposResponse } from "./api.js";
 import { clearConfig, loadConfig, saveConfig, type CliConfig } from "./config.js";
 import { realCtx, type Ctx } from "./context.js";
 import { cmdClaude, cmdDatabase, cmdGitHub, cmdGroupLink, cmdRepos, cmdStatus, cmdTelegram, cmdWorkflow, type Flags } from "./commands.js";
+import { cmdRunner } from "./runner.js";
 import { cmdHubApp, cmdHubToken, cmdSystem, cmdSystemDatabase, cmdSystemMap, cmdSystemWorkflow } from "./system.js";
 import { friendly, runConnectionTest, runInit, UserError } from "./init.js";
 import { login, tokenWorks } from "./login.js";
@@ -29,6 +30,9 @@ One step at a time:
   fixloop claude      Save the Claude credential as a GitHub secret (asks for it)
   fixloop database    Set up the read-only database user and secret (asks for it)
 
+Faster runs:
+  fixloop runner --labels self-hosted,linux   Run Fixloop jobs on your own runners (or --github to go back)  [--repo a/x]
+
 Products made of several repos ("systems"):
   fixloop system      List systems, or import one              [--file x.code-workspace | --topic t] [--name N] [--json]
   fixloop system-map  Find which service calls which, from your local checkouts (only names are sent)
@@ -45,7 +49,7 @@ Needs the GitHub CLI (https://cli.github.com), signed in with \`gh auth login\`.
 Secrets go from this computer straight to GitHub; Fixloop never receives them.`;
 
 const BOOL_FLAGS = new Set(["json", "shared", "own", "team", "direct"]);
-const COMMANDS = ["init", "status", "test", "login", "logout", "telegram", "group-link", "github", "repos", "workflow", "claude", "database", "system", "system-map", "hub-app", "hub-token"];
+const COMMANDS = ["init", "status", "test", "login", "logout", "telegram", "group-link", "github", "repos", "workflow", "claude", "database", "system", "system-map", "hub-app", "hub-token", "runner"];
 
 /** "--name value" (repeatable) and boolean "--name". The first bare word is the command. */
 export function parseArgs(argv: string[]): { command: string; api?: string; flags: Flags } {
@@ -143,6 +147,7 @@ async function main(): Promise<number> {
       "system-map": () => cmdSystemMap(ctx, flags, (t) => console.log(t)),
       "hub-app": () => cmdHubApp(ctx, flags),
       "hub-token": () => cmdHubToken(ctx, flags),
+      runner: () => cmdRunner(ctx, flags),
     };
     const step = steps[command];
     if (step) {

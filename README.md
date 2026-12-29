@@ -34,6 +34,12 @@ and pick the one that owns the database. You still type every secret yourself, i
 | `fixloop test` | Run the connection test in your GitHub Actions |
 | `fixloop login` / `logout` | Sign in or out on this computer |
 
+## Faster runs
+
+`fixloop runner --labels self-hosted,linux` makes the Fixloop jobs run on your own runners (it sets the
+`FIXLOOP_RUNS_ON` repository variable). `fixloop runner --github` goes back to GitHub's `ubuntu-latest`.
+The Action caches its Claude Code runtime between runs on its own.
+
 ## Products made of several repos (systems)
 
 | Command | What it does |
