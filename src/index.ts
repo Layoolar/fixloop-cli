@@ -4,11 +4,14 @@ import { ApiError, FixloopApi, type ReposResponse } from "./api.js";
 import { clearConfig, loadConfig, saveConfig, type CliConfig } from "./config.js";
 import { realCtx, type Ctx } from "./context.js";
 import { cmdClaude, cmdDatabase, cmdGitHub, cmdGroupLink, cmdRepos, cmdStatus, cmdTelegram, cmdWorkflow, type Flags } from "./commands.js";
+import { cmdLogs } from "./logs.js";
+import { cmdRunner } from "./runner.js";
+import { cmdHubApp, cmdHubToken, cmdSystem, cmdSystemDatabase, cmdSystemMap, cmdSystemWorkflow } from "./system.js";
 import { friendly, runConnectionTest, runInit, UserError } from "./init.js";
 import { login, tokenWorks } from "./login.js";
 import { CancelledError, terminalUi } from "./ui.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const HELP = `fixloop ${VERSION}: set up Fixloop from your terminal
 
 Usage:
@@ -28,6 +31,19 @@ One step at a time:
   fixloop claude      Save the Claude credential as a GitHub secret (asks for it)
   fixloop database    Set up the read-only database user and secret (asks for it)
 
+Faster runs:
+  fixloop logs --source sentry       Save read-only log keys (sentry, datadog, cloudwatch, loki)  [--repo a/x]
+  fixloop runner --labels self-hosted,linux   Run Fixloop jobs on your own runners (or --github to go back)  [--repo a/x]
+
+Products made of several repos ("systems"):
+  fixloop system      List systems, or import one              [--file x.code-workspace | --topic t] [--name N] [--json]
+  fixloop system-map  Find which service calls which, from your local checkouts (only names are sent)
+                                                                --file x.code-workspace [--system N]
+  fixloop hub-app     Create your own GitHub App so one job reads every repo of a system   [--system N]
+  fixloop hub-token   Or save a fine-grained token for that instead (asks for it)          [--system N]
+  fixloop database --name accounts [--system N]   One more read-only database for a system
+  fixloop workflow --system N                       Put the system's workflow file in its hub repo
+
 Options:
   --api <url>         Fixloop API address (or set FIXLOOP_API_URL)
 
@@ -35,7 +51,7 @@ Needs the GitHub CLI (https://cli.github.com), signed in with \`gh auth login\`.
 Secrets go from this computer straight to GitHub; Fixloop never receives them.`;
 
 const BOOL_FLAGS = new Set(["json", "shared", "own", "team", "direct"]);
-const COMMANDS = ["init", "status", "test", "login", "logout", "telegram", "group-link", "github", "repos", "workflow", "claude", "database"];
+const COMMANDS = ["init", "status", "test", "login", "logout", "telegram", "group-link", "github", "repos", "workflow", "claude", "database", "system", "system-map", "hub-app", "hub-token", "runner", "logs"];
 
 /** "--name value" (repeatable) and boolean "--name". The first bare word is the command. */
 export function parseArgs(argv: string[]): { command: string; api?: string; flags: Flags } {
@@ -125,9 +141,16 @@ async function main(): Promise<number> {
       "group-link": () => cmdGroupLink(ctx, flags),
       github: () => cmdGitHub(ctx),
       repos: () => cmdRepos(ctx, flags, (t) => console.log(t)),
-      workflow: () => cmdWorkflow(ctx, flags),
+      workflow: async () =>
+        flags.system ? cmdSystemWorkflow(ctx, flags, (await ctx.api.get<ReposResponse>("/api/github/repositories")).workflowFile) : cmdWorkflow(ctx, flags),
       claude: () => cmdClaude(ctx),
-      database: () => cmdDatabase(ctx),
+      database: () => (flags.name ? cmdSystemDatabase(ctx, flags) : cmdDatabase(ctx)),
+      system: () => cmdSystem(ctx, flags, (t) => console.log(t)),
+      "system-map": () => cmdSystemMap(ctx, flags, (t) => console.log(t)),
+      "hub-app": () => cmdHubApp(ctx, flags),
+      "hub-token": () => cmdHubToken(ctx, flags),
+      runner: () => cmdRunner(ctx, flags),
+      logs: () => cmdLogs(ctx, flags),
     };
     const step = steps[command];
     if (step) {

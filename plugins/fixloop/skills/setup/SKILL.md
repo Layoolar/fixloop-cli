@@ -69,4 +69,16 @@ Run `fixloop status --json` first and skip every step that's already `done`.
    GitHub Actions and checks the Claude credential, the database and the repository access. If something fails,
    explain the fix it prints in plain words, help them fix it, and run it again.
 
+8. **Several repos for one product (optional).** If step 3 found a `*.code-workspace` file or several repos that
+   call each other, offer a **system**, so one investigation looks across all of them:
+   - `fixloop system --file product.code-workspace --name "Product"` (or `--topic <github-topic>`).
+   - `fixloop system-map --file product.code-workspace` finds which service calls which from the local checkouts.
+     Read its output with the person and correct it in your own words before they confirm. Only names are sent.
+   - Hub access, so one job can read every repo of the system. Recommend `npx -y fixloop@latest hub-app`: the person
+     runs it in their own terminal; it creates their own GitHub App and saves its key as a secret in the hub repo.
+     The fallback is `npx -y fixloop@latest hub-token` (a fine-grained, read-only token they paste in).
+   - Extra databases: `npx -y fixloop@latest database --name <name> --system "Product"` per database, in their own
+     terminal. Suggest names and one-line descriptions from the code (which service owns which schema).
+   - Then `fixloop workflow --system "Product"` opens a pull request with the hub repo's workflow file.
+
 Finish with `fixloop status` and tell the person what's working and anything left to do.
