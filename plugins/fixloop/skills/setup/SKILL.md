@@ -47,9 +47,10 @@ Run `fixloop status --json` first and skip every step that's already `done`.
 
 3. **Repositories.** This is where you help most: read the code. Look at the current folder, sibling folders and
    any `*.code-workspace` file to find each repository. For each one, write one line saying what it is, its main
-   language and its database, e.g. `Payments API (Node, Postgres)`. Pick the **investigation home**: the
-   repository that owns the database schema (look for `prisma/schema.prisma`, `migrations/`, `models/`, `alembic/`,
-   `db/`, `schema.rb`). Show your plan, let the person correct it, then run:
+   language and its database, e.g. `Payments API (Node, Postgres)`. Chattaloop already picks the main app (the
+   **investigation home**) by itself; check its pick against the repository that owns the database schema (look for
+   `prisma/schema.prisma`, `migrations/`, `models/`, `alembic/`, `db/`, `schema.rb`) and pass `--home` only to change
+   it. Show your plan, let the person correct it, then run:
    `fixloop repos --enable owner/api,owner/web --home owner/api --describe "owner/api=…" --describe "owner/web=…"`
 
 4. **Workflow file.** After the person says yes: `fixloop workflow`. It opens a pull request in each repository that
@@ -58,12 +59,14 @@ Run `fixloop status --json` first and skip every step that's already `done`.
 
 5. **Claude credential.** Ask the person to run `npx -y fixloop@latest claude` in their own terminal. The agent runs
    in their GitHub Actions on their own Claude account: a Claude subscription token (`claude setup-token`) or an
-   Anthropic API key. Wait for them to say it's done.
+   Anthropic API key. Wait for them to say it's done. No Claude account yet? The Setup page in the browser offers a
+   free trial Claude for the first jobs: point them there instead.
 
 6. **Database (optional but recommended).** Ask the person to run `npx -y fixloop@latest database` in their own
    terminal. It can create a read-only database user for them: it shows the SQL first and asks before running it,
    and only the read-only connection is saved, as a GitHub secret. GitHub's runners must be able to reach the
-   database (a private address like `localhost` or `10.x` won't work).
+   database (a private address like `localhost` or `10.x` won't work). Using Supabase? The **Go deeper** page in the
+   browser connects it in one click, with no SQL.
 
 7. **Connection test.** Once the workflow pull requests are merged: `fixloop test`. It runs a short job in their
    GitHub Actions and checks the Claude credential, the database and the repository access. If something fails,
